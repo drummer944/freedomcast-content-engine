@@ -2,7 +2,7 @@ from flask import Flask, render_template, request, jsonify
 import os
 import json
 from dotenv import load_dotenv
-import yt_dlp
+
 from anthropic import Anthropic
 
 load_dotenv()
@@ -53,99 +53,42 @@ YOUTUBE_CHANNEL_ID = BRAND_CONFIG["youtube_channel_id"]
 CTA_URL = BRAND_CONFIG["cta_url"]
 PLATFORM_SPECS = BRAND_CONFIG["platforms"]
 
+from youtube_transcript_api import YouTubeTranscriptApi
+import re
+
+def extract_video_id(youtube_url):
+    """Extract the video ID from various YouTube URL formats"""
+    patterns = [
+        r'(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([^&\n?#]+)',
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, youtube_url)
+        if match:
+            return match.group(1)
+    return None
+
 def fetch_youtube_transcript(youtube_url):
-    """Fetch transcript from YouTube video using yt-dlp.
-
-    yt-dlp's extract_info only returns caption URLs/metadata, not the
-    actual text. We have to request the json3 caption format, download
-    it, then parse the text out of the JSON structure.
-    """
-    import urllib.request
-
+    """Fetch transcript using youtube-transcript-api (lighter weight, less likely to trigger bot detection than yt-dlp)"""
     try:
-        ydl_opts = {
-            'quiet': True,
-            'no_warnings': True,
-            'skip_download': True,
-        }
+        video_id = extract_video_id(youtube_url)
+        if not video_id:
+            return None, "Could not extract video ID from URL"
 
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(youtube_url, download=False)
-            video_title = info.get('title', 'Unknown')
+        ytt_api = YouTubeTranscriptApi()
+        fetched_transcript = ytt_api.fetch(video_id)
+        transcript = " ".join([snippet.text for snippet in fetched_transcript])
 
-            # Prefer manual subtitles, fall back to automatic captions
-            subtitles = info.get('subtitles', {}) or {}
-            auto_captions = info.get('automatic_captions', {}) or {}
+        if not transcript or len(transcript.strip()) < 20:
+            return None, "Transcript was empty or too short to use"
 
-            caption_tracks = subtitles.get('en') or auto_captions.get('en')
+        # youtube-transcript-api doesn't give us the video title,
+        # so we use a generic placeholder
+        video_title = f"Episode ({video_id})"
 
-            if not caption_tracks:
-                # Fall back to first available language
-                all_tracks = subtitles or auto_captions
-                if not all_tracks:
-                    return None, "No captions available for this video"
-                first_lang = list(all_tracks.keys())[0]
-                caption_tracks = all_tracks[first_lang]
-
-            # Find a json3 format track (easiest to parse); fall back to any
-            track_url = None
-            for track in caption_tracks:
-                if track.get('ext') == 'json3':
-                    track_url = track['url']
-                    break
-            if not track_url:
-                track_url = caption_tracks[0]['url']
-                track_ext = caption_tracks[0].get('ext', 'json3')
-            else:
-                track_ext = 'json3'
-
-            # Download the caption file
-            with urllib.request.urlopen(track_url) as response:
-                raw_data = response.read().decode('utf-8')
-
-            transcript = parse_caption_text(raw_data, track_ext)
-
-            if not transcript or len(transcript.strip()) < 20:
-                return None, "Captions were empty or too short to use"
-
-            return transcript, video_title
+        return transcript, video_title
 
     except Exception as e:
         return None, f"Error fetching transcript: {str(e)}"
-
-
-def parse_caption_text(raw_data, ext):
-    """Parse caption file content into plain text based on format."""
-    if ext == 'json3':
-        data = json.loads(raw_data)
-        lines = []
-        for event in data.get('events', []):
-            for seg in event.get('segs', []) or []:
-                text = seg.get('utf8', '')
-                if text:
-                    lines.append(text)
-        return "".join(lines).replace('\n', ' ').strip()
-
-    elif ext in ('vtt', 'srv1', 'srv2', 'srv3', 'ttml'):
-        # Basic fallback: strip tags/timestamps, keep text lines
-        import re
-        text_lines = []
-        for line in raw_data.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            if '-->' in line or line.isdigit():
-                continue
-            if line.startswith('WEBVTT') or line.startswith('<'):
-                continue
-            clean = re.sub(r'<[^>]+>', '', line)
-            if clean:
-                text_lines.append(clean)
-        return " ".join(text_lines).strip()
-
-    else:
-        # Unknown format, return raw as last resort
-        return raw_data.strip()
 
 def generate_platform_posts(transcript, video_title):
     """Generate platform-specific posts using Claude API"""
