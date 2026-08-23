@@ -192,25 +192,31 @@ def index():
 
 @app.route('/api/generate', methods=['POST'])
 def generate():
-    """API endpoint to generate posts from YouTube link"""
+    """API endpoint to generate posts from YouTube link OR pasted transcript"""
     data = request.json
-    youtube_url = data.get('youtube_url')
-    
-    if not youtube_url:
-        return jsonify({'error': 'YouTube URL required'}), 400
-    
-    # Fetch transcript
-    transcript, title_or_error = fetch_youtube_transcript(youtube_url)
-    
-    if transcript is None:
-        return jsonify({'error': title_or_error}), 400
-    
+    youtube_url = data.get('youtube_url', '').strip()
+    manual_transcript = data.get('manual_transcript', '').strip()
+    manual_title = data.get('manual_title', '').strip()
+
+    if manual_transcript:
+        # User pasted the transcript directly - skip fetching entirely
+        transcript = manual_transcript
+        video_title = manual_title if manual_title else "Episode (manual entry)"
+    elif youtube_url:
+        # Try automatic fetch (works locally, often blocked on cloud hosts like Railway)
+        transcript, title_or_error = fetch_youtube_transcript(youtube_url)
+        if transcript is None:
+            return jsonify({'error': title_or_error, 'suggest_manual': True}), 400
+        video_title = title_or_error
+    else:
+        return jsonify({'error': 'YouTube URL or pasted transcript required'}), 400
+
     # Generate posts
-    posts, error = generate_platform_posts(transcript, title_or_error)
-    
+    posts, error = generate_platform_posts(transcript, video_title)
+
     if error:
         return jsonify({'error': error}), 400
-    
+
     return jsonify(posts)
 
 @app.route('/api/health', methods=['GET'])

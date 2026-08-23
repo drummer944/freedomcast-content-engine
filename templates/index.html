@@ -241,7 +241,7 @@
             <p>Freedomcast Media - Multi-Platform Post Creator</p>
         </header>
 
-        <div class="input-section">
+                <div class="input-section">
             <div class="input-group">
                 <input 
                     type="url" 
@@ -252,7 +252,30 @@
                 <button id="generateBtn">Generate Posts</button>
             </div>
             <div class="help-text">
-                ✨ Paste any YouTube episode link from your channel. We'll fetch the transcript and create optimized posts for Facebook, Instagram, and LinkedIn.
+                ✨ Paste any YouTube episode link from your channel. We'll try to fetch the transcript automatically.
+            </div>
+
+            <div style="margin-top: 15px;">
+                <a href="#" id="toggleManual" style="font-size: 0.9em; color: #667eea; text-decoration: underline;">
+                    Or paste the transcript manually instead
+                </a>
+            </div>
+
+            <div id="manualSection" style="display: none; margin-top: 15px;">
+                <input
+                    type="text"
+                    id="manualTitle"
+                    placeholder="Episode title (optional)"
+                    style="width: 100%; padding: 12px 14px; border: 2px solid #e0e0e0; border-radius: 8px; font-size: 1em; margin-bottom: 10px;"
+                >
+                <textarea
+                    id="manualTranscript"
+                    placeholder="Paste the full transcript here. On YouTube: click '...' below the video, then 'Show transcript', then copy all the text."
+                    style="width: 100%; min-height: 150px; padding: 12px 14px; border: 2px solid #e0e0e0; border-radius: 8px; font-size: 0.95em; font-family: inherit; resize: vertical;"
+                ></textarea>
+                <div class="help-text" style="margin-top: 8px;">
+                    📋 Use this if the automatic link fetch fails or times out.
+                </div>
             </div>
         </div>
 
@@ -274,18 +297,33 @@
     </div>
 
     <script>
-        const generateBtn = document.getElementById('generateBtn');
+                const generateBtn = document.getElementById('generateBtn');
         const youtubeUrl = document.getElementById('youtubeUrl');
         const output = document.getElementById('output');
         const loading = document.getElementById('loading');
         const error = document.getElementById('error');
         const costSummary = document.getElementById('costSummary');
+        const toggleManual = document.getElementById('toggleManual');
+        const manualSection = document.getElementById('manualSection');
+        const manualTranscript = document.getElementById('manualTranscript');
+        const manualTitle = document.getElementById('manualTitle');
+
+        toggleManual.addEventListener('click', (e) => {
+            e.preventDefault();
+            const isHidden = manualSection.style.display === 'none';
+            manualSection.style.display = isHidden ? 'block' : 'none';
+            toggleManual.textContent = isHidden
+                ? 'Hide manual transcript entry'
+                : 'Or paste the transcript manually instead';
+        });
 
         generateBtn.addEventListener('click', async () => {
             const url = youtubeUrl.value.trim();
+            const transcript = manualTranscript.value.trim();
+            const title = manualTitle.value.trim();
 
-            if (!url) {
-                showError('Please enter a YouTube URL');
+            if (!url && !transcript) {
+                showError('Please enter a YouTube URL or paste a transcript');
                 return;
             }
 
@@ -303,12 +341,20 @@
                     headers: {
                         'Content-Type': 'application/json',
                     },
-                    body: JSON.stringify({ youtube_url: url })
+                    body: JSON.stringify({
+                        youtube_url: url,
+                        manual_transcript: transcript,
+                        manual_title: title
+                    })
                 });
 
                 if (!response.ok) {
                     const data = await response.json();
-                    throw new Error(data.error || 'Failed to generate posts');
+                    let msg = data.error || 'Failed to generate posts';
+                    if (data.suggest_manual) {
+                        msg += ' — Try the "paste transcript manually" option below instead.';
+                    }
+                    throw new Error(msg);
                 }
 
                 const posts = await response.json();
