@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Freedomcast Media - Social Media Generator</title>
+    <title>Freedomcast Media - Content Engine</title>
     <style>
         * {
             margin: 0;
@@ -53,7 +53,7 @@
             margin-bottom: 20px;
         }
 
-        input[type="url"] {
+        input[type="url"], input[type="text"] {
             flex: 1;
             padding: 14px 16px;
             border: 2px solid #e0e0e0;
@@ -62,7 +62,7 @@
             transition: border-color 0.3s;
         }
 
-        input[type="url"]:focus {
+        input[type="url"]:focus, input[type="text"]:focus, textarea:focus {
             outline: none;
             border-color: #667eea;
         }
@@ -219,6 +219,76 @@
             display: block;
         }
 
+        .quote-image-section {
+            background: white;
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 10px 40px rgba(0, 0, 0, 0.1);
+            margin-bottom: 20px;
+            text-align: center;
+            display: none;
+        }
+
+        .quote-image-section.active {
+            display: block;
+        }
+
+        .quote-image-section h3 {
+            color: #333;
+            margin-bottom: 15px;
+        }
+
+        .quote-image-section img {
+            max-width: 100%;
+            width: 400px;
+            border-radius: 12px;
+            box-shadow: 0 5px 20px rgba(0, 0, 0, 0.15);
+            margin-bottom: 15px;
+        }
+
+        .download-btn {
+            display: inline-block;
+            padding: 12px 28px;
+            background: linear-gradient(135deg, #25B72A 0%, #0D5B91 100%);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 1em;
+            font-weight: 600;
+            cursor: pointer;
+            text-decoration: none;
+        }
+
+        .download-btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 20px rgba(37, 183, 42, 0.4);
+        }
+
+        .quote-image-note {
+            font-size: 0.85em;
+            color: #999;
+            margin-top: 10px;
+        }
+
+        #manualSection {
+            margin-top: 15px;
+        }
+
+        #manualSection textarea {
+            width: 100%;
+            min-height: 150px;
+            padding: 12px 14px;
+            border: 2px solid #e0e0e0;
+            border-radius: 8px;
+            font-size: 0.95em;
+            font-family: inherit;
+            resize: vertical;
+        }
+
+        #manualSection input[type="text"] {
+            margin-bottom: 10px;
+        }
+
         @media (max-width: 768px) {
             header h1 {
                 font-size: 1.8em;
@@ -238,10 +308,10 @@
     <div class="container">
         <header>
             <h1>📱 Social Media Generator</h1>
-            <p>Freedomcast Media - Multi-Platform Post Creator</p>
+            <p>Freedomcast Media - Multi-Platform Content Engine</p>
         </header>
 
-                <div class="input-section">
+        <div class="input-section">
             <div class="input-group">
                 <input 
                     type="url" 
@@ -261,17 +331,15 @@
                 </a>
             </div>
 
-            <div id="manualSection" style="display: none; margin-top: 15px;">
+            <div id="manualSection" style="display: none;">
                 <input
                     type="text"
                     id="manualTitle"
                     placeholder="Episode title (optional)"
-                    style="width: 100%; padding: 12px 14px; border: 2px solid #e0e0e0; border-radius: 8px; font-size: 1em; margin-bottom: 10px;"
                 >
                 <textarea
                     id="manualTranscript"
                     placeholder="Paste the full transcript here. On YouTube: click '...' below the video, then 'Show transcript', then copy all the text."
-                    style="width: 100%; min-height: 150px; padding: 12px 14px; border: 2px solid #e0e0e0; border-radius: 8px; font-size: 0.95em; font-family: inherit; resize: vertical;"
                 ></textarea>
                 <div class="help-text" style="margin-top: 8px;">
                     📋 Use this if the automatic link fetch fails or times out.
@@ -281,10 +349,18 @@
 
         <div id="loading" class="loading" style="display: none;">
             <div class="spinner"></div>
-            <p>Generating your posts...</p>
+            <p>Generating your posts and quote card...</p>
         </div>
 
         <div id="error" class="error"></div>
+
+        <div id="quoteImageSection" class="quote-image-section">
+            <h3>🎨 Branded Quote Card</h3>
+            <img id="quoteImage" src="" alt="Quote card">
+            <br>
+            <a id="downloadBtn" class="download-btn" href="" download="quote-card.png">Download Image</a>
+            <div class="quote-image-note">Auto-generated from the most quotable line in this episode</div>
+        </div>
 
         <div id="output" class="output-section">
             <!-- Posts will be inserted here -->
@@ -297,7 +373,7 @@
     </div>
 
     <script>
-                const generateBtn = document.getElementById('generateBtn');
+        const generateBtn = document.getElementById('generateBtn');
         const youtubeUrl = document.getElementById('youtubeUrl');
         const output = document.getElementById('output');
         const loading = document.getElementById('loading');
@@ -307,6 +383,9 @@
         const manualSection = document.getElementById('manualSection');
         const manualTranscript = document.getElementById('manualTranscript');
         const manualTitle = document.getElementById('manualTitle');
+        const quoteImageSection = document.getElementById('quoteImageSection');
+        const quoteImage = document.getElementById('quoteImage');
+        const downloadBtn = document.getElementById('downloadBtn');
 
         toggleManual.addEventListener('click', (e) => {
             e.preventDefault();
@@ -327,11 +406,11 @@
                 return;
             }
 
-            // Reset state
             output.classList.remove('active');
             output.innerHTML = '';
             error.classList.remove('active');
             costSummary.style.display = 'none';
+            quoteImageSection.classList.remove('active');
             loading.style.display = 'block';
             generateBtn.disabled = true;
 
@@ -394,9 +473,6 @@
                     </button>
                 `;
 
-                // Attach the click handler in JS, not as an inline HTML
-                // attribute string, so special characters (quotes,
-                // apostrophes, newlines) in the post text can't break it.
                 const copyBtn = card.querySelector('.copy-btn');
                 copyBtn.addEventListener('click', () => copyToClipboard(copyBtn, postText));
 
@@ -405,7 +481,13 @@
 
             output.classList.add('active');
 
-            // Display cost
+            // Display the quote card image, if one was generated
+            if (posts.quote_image_url) {
+                quoteImage.src = posts.quote_image_url;
+                downloadBtn.href = posts.quote_image_url;
+                quoteImageSection.classList.add('active');
+            }
+
             const cost = posts.cost || 0;
             document.getElementById('costAmount').textContent = cost.toFixed(4);
             costSummary.style.display = 'block';
@@ -421,7 +503,6 @@
                     btn.classList.remove('copied');
                 }, 2000);
             }).catch(() => {
-                // Fallback for browsers/contexts where clipboard API is blocked
                 const textarea = document.createElement('textarea');
                 textarea.value = text;
                 textarea.style.position = 'fixed';
@@ -457,7 +538,6 @@
             error.classList.add('active');
         }
 
-        // Allow Enter key to trigger generation
         youtubeUrl.addEventListener('keypress', (e) => {
             if (e.key === 'Enter') generateBtn.click();
         });

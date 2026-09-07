@@ -1,14 +1,21 @@
-from flask import Flask, render_template, request, jsonify
+from flask import Flask, render_template, request, jsonify, send_from_directory
 import os
 import json
+import uuid
 from dotenv import load_dotenv
-
 from anthropic import Anthropic
+from youtube_transcript_api import YouTubeTranscriptApi
+import re
+
+from quote_card import generate_quote_card
 
 load_dotenv()
 
 app = Flask(__name__)
 client = Anthropic()
+
+GENERATED_IMAGES_DIR = os.path.join(os.path.dirname(__file__), "static", "generated")
+os.makedirs(GENERATED_IMAGES_DIR, exist_ok=True)
 
 # =============================================================================
 # BRAND CONFIG
@@ -48,13 +55,10 @@ BRAND_CONFIG = {
     }
 }
 
-# Backward-compatible aliases used elsewhere in this file
 YOUTUBE_CHANNEL_ID = BRAND_CONFIG["youtube_channel_id"]
 CTA_URL = BRAND_CONFIG["cta_url"]
 PLATFORM_SPECS = BRAND_CONFIG["platforms"]
 
-from youtube_transcript_api import YouTubeTranscriptApi
-import re
 
 def extract_video_id(youtube_url):
     """Extract the video ID from various YouTube URL formats"""
@@ -67,8 +71,11 @@ def extract_video_id(youtube_url):
             return match.group(1)
     return None
 
+
 def fetch_youtube_transcript(youtube_url):
-    """Fetch transcript using youtube-transcript-api (lighter weight, less likely to trigger bot detection than yt-dlp)"""
+    """Fetch transcript using youtube-transcript-api. Works reliably from
+    a home IP; YouTube frequently blocks cloud-host IPs (Railway, AWS,
+    etc.), which is why the app also offers a manual paste fallback."""
     try:
         video_id = extract_video_id(youtube_url)
         if not video_id:
@@ -81,27 +88,26 @@ def fetch_youtube_transcript(youtube_url):
         if not transcript or len(transcript.strip()) < 20:
             return None, "Transcript was empty or too short to use"
 
-        # youtube-transcript-api doesn't give us the video title,
-        # so we use a generic placeholder
         video_title = f"Episode ({video_id})"
-
         return transcript, video_title
 
     except Exception as e:
         return None, f"Error fetching transcript: {str(e)}"
 
+
 def generate_platform_posts(transcript, video_title):
-    """Generate platform-specific posts using Claude API"""
-    
-    prompt = f"""You are Brian, the host of "Broadcasting Your Side Hustle" - a podcast for helping side hustlers start a client attraction podcast.
+    """Generate platform-specific posts AND identify the single most
+    quotable/shareable line from the transcript, using Claude API"""
+
+    prompt = f"""You are {BRAND_CONFIG['host_name']}, the host of "{BRAND_CONFIG['brand_name']}" - a podcast for helping side hustlers start a client attraction podcast.
 
 Video Title: {video_title}
 
 Transcript:
-{transcript[:3000]}  # Use first 3000 chars to stay within API limits
+{transcript[:3000]}
 
-Generate EXACTLY 3 social media posts optimized for each platform below. CRITICAL:
-1. Match Brian's voice exactly as shown in the examples
+Generate EXACTLY 3 social media posts optimized for each platform below, AND identify the single most quotable, shareable line from this episode. CRITICAL:
+1. Match {BRAND_CONFIG['host_name']}'s voice exactly as shown in the examples
 2. Include the CTA link: {CTA_URL}
 3. Stay within character limits
 4. Use appropriate emoji and hashtag counts
@@ -136,13 +142,25 @@ LINKEDIN (max {PLATFORM_SPECS['linkedin']['max_chars']} chars):
 - Minimal emoji (0-1 max)
 - Example voice: {PLATFORM_SPECS['linkedin']['example']}
 
-Return response as valid JSON only (no markdown, no backticks):
-{{
-  "facebook": "post text here",
-  "instagram": "post text here",
-  "linkedin": "post text here",
-  "cost_tokens": estimated_tokens
-}}"""
+VIRAL QUOTE SELECTION:
+Identify the single most quotable, punchy, shareable line from this transcript - the kind of line that would work well as a standalone graphic. It should be:
+- Short enough to read in 2-3 seconds (ideally under 15 words)
+- A bold claim, pattern interrupt, or contrarian statement
+- Understandable completely out of context (no "this" or "that" referring to something earlier)
+- In {BRAND_CONFIG['host_name']}'s voice
+You may lightly tighten the wording from the transcript for punch and clarity, but preserve the original meaning and don't fabricate a claim that wasn't made.
+
+Return your response using EXACTLY this format, with these exact delimiter lines (no markdown, no backticks, no extra commentary before or after):
+
+===FACEBOOK===
+(the Facebook post text goes here)
+===INSTAGRAM===
+(the Instagram post text goes here)
+===LINKEDIN===
+(the LinkedIn post text goes here)
+===VIRAL_QUOTE===
+(the single most quotable line goes here)
+===END==="""
 
     try:
         response = client.messages.create(
@@ -154,56 +172,76 @@ Return response as valid JSON only (no markdown, no backticks):
         )
 
         if response.stop_reason == "max_tokens":
-            return None, "Claude response was cut off (ran out of token budget). Try a shorter transcript or increase max_tokens."
+            return None, "Claude response was cut off (ran out of token budget). Try a shorter transcript."
 
-        # Find the text block (Sonnet 5 may return a thinking block first)
         response_text = None
         for block in response.content:
             if block.type == "text":
                 response_text = block.text.strip()
                 break
 
-        if response_text is None:
-            return None, "No text content in Claude response"
-        
-        # Parse JSON
-        posts = json.loads(response_text)
-        
-        # Calculate actual cost (Sonnet 3.5: $3 per 1M input, $15 per 1M output tokens)
+        if not response_text:
+            return None, "Claude returned an empty response. This is usually transient - try generating again."
+
+        # Parse the delimiter-based format instead of JSON - this is
+        # immune to the JSON-breaking-on-internal-quotes problem that
+        # plagued the previous approach, since post text routinely
+        # contains quotation marks, apostrophes, etc.
+        def extract_section(text, start_marker, end_marker):
+            try:
+                start = text.index(start_marker) + len(start_marker)
+                end = text.index(end_marker, start)
+                return text[start:end].strip()
+            except ValueError:
+                return None
+
+        facebook_text = extract_section(response_text, "===FACEBOOK===", "===INSTAGRAM===")
+        instagram_text = extract_section(response_text, "===INSTAGRAM===", "===LINKEDIN===")
+        linkedin_text = extract_section(response_text, "===LINKEDIN===", "===VIRAL_QUOTE===")
+        viral_quote_text = extract_section(response_text, "===VIRAL_QUOTE===", "===END===")
+
+        if not all([facebook_text, instagram_text, linkedin_text, viral_quote_text]):
+            return None, "Could not parse Claude's response into the expected sections. Try generating again."
+
+        posts = {
+            "facebook": facebook_text,
+            "instagram": instagram_text,
+            "linkedin": linkedin_text,
+            "viral_quote": viral_quote_text,
+        }
+
         input_tokens = response.usage.input_tokens
         output_tokens = response.usage.output_tokens
         cost = (input_tokens / 1_000_000 * 3) + (output_tokens / 1_000_000 * 15)
-        
+
         posts['cost'] = round(cost, 4)
         posts['input_tokens'] = input_tokens
         posts['output_tokens'] = output_tokens
-        
+
         return posts, None
-        
-    except json.JSONDecodeError as e:
-        return None, f"JSON parsing error: {str(e)}"
+
     except Exception as e:
         return None, f"Claude API error: {str(e)}"
 
+
 @app.route('/')
 def index():
-    """Serve the main dashboard"""
     return render_template('index.html')
+
 
 @app.route('/api/generate', methods=['POST'])
 def generate():
-    """API endpoint to generate posts from YouTube link OR pasted transcript"""
+    """Generate platform posts AND a branded quote card image for the
+    most quotable line, from a YouTube link OR pasted transcript"""
     data = request.json
     youtube_url = data.get('youtube_url', '').strip()
     manual_transcript = data.get('manual_transcript', '').strip()
     manual_title = data.get('manual_title', '').strip()
 
     if manual_transcript:
-        # User pasted the transcript directly - skip fetching entirely
         transcript = manual_transcript
         video_title = manual_title if manual_title else "Episode (manual entry)"
     elif youtube_url:
-        # Try automatic fetch (works locally, often blocked on cloud hosts like Railway)
         transcript, title_or_error = fetch_youtube_transcript(youtube_url)
         if transcript is None:
             return jsonify({'error': title_or_error, 'suggest_manual': True}), 400
@@ -211,18 +249,36 @@ def generate():
     else:
         return jsonify({'error': 'YouTube URL or pasted transcript required'}), 400
 
-    # Generate posts
     posts, error = generate_platform_posts(transcript, video_title)
 
     if error:
         return jsonify({'error': error}), 400
 
+    # Generate the branded quote card image for the selected viral line
+    viral_quote = posts.get('viral_quote', '').strip()
+    if viral_quote:
+        try:
+            image_filename = f"{uuid.uuid4().hex}.png"
+            image_path = os.path.join(GENERATED_IMAGES_DIR, image_filename)
+            generate_quote_card(viral_quote, image_path, host_name=BRAND_CONFIG['host_name'])
+            posts['quote_image_url'] = f"/static/generated/{image_filename}"
+        except Exception as e:
+            # Image generation failure shouldn't break the whole response -
+            # the text posts are still valuable on their own.
+            posts['quote_image_error'] = str(e)
+
     return jsonify(posts)
+
+
+@app.route('/static/generated/<path:filename>')
+def serve_generated_image(filename):
+    return send_from_directory(GENERATED_IMAGES_DIR, filename)
+
 
 @app.route('/api/health', methods=['GET'])
 def health():
-    """Health check endpoint"""
     return jsonify({'status': 'ok'}), 200
+
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 5000))
